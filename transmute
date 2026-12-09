@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""Transmute - convert media files locally with ffmpeg (no internet needed).
+
+Works the same on any Linux distro, on Wayland or X11 (it never needs a display),
+on macOS and on Windows. All it needs is Python 3 and ffmpeg on PATH.
+
+Usage:
+  transmute INPUT FORMAT [options]
+
+Examples:
+  transmute video.mp4 mp3          video.mp4 -> video.mp3 (audio only)
+  transmute song.wav flac          song.wav  -> song.flac
+  transmute movie.mkv mp4          movie.mkv -> movie.mp4
+  transmute clip.mp4 gif           clip.mp4  -> clip.gif
+  transmute ./videos mp3           every media file in that folder -> mp3
+  transmute ./videos mp3 -r        include sub-folders
+  transmute movie.mp4 mp3 -o out.mp3
+  transmute movie.mp4 mp3 -b 192k  set the audio bitrate
+  transmute movie.mp4 mp3 -d       delete the original after a successful conversion
+  transmute movie.mp4 mp3 -k       keep both files (never ask)
+  transmute --list                 show known target formats
+
+After converting, transmute asks whether to delete the original file or keep both
+(in an interactive terminal). Use -d to always delete, -k to always keep.
+
+Everything is done by the local ffmpeg binary; nothing is uploaded.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+VERSION = "1.1.0"
+
+if sys.version_info < (3, 6):
+    sys.exit("transmute: Python 3.6 or newer is required.")
+
+AUDIO = {"mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma",
+         "aiff", "alac", "ac3", "au", "amr", "wv", "ape", "caf", "mka", "mp2"}
+VIDEO = {"mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "wmv", "mpg",
+         "mpeg", "ts", "3gp", "ogv", "gif", "mts", "vob", "asf", "3g2"}
+IMAGE = {"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "avif", "heic", "jxl"}
+MEDIA_EXTS = AUDIO | VIDEO | IMAGE
+
+# Containers that commonly carry H.264/AAC; others are more flexible.
+H264_AAC_CONTAINERS = {"mp4", "mov", "m4v", "3gp", "3g2", "ts", "mts"}
+GENERIC_VIDEO_CONTAINERS = {"mkv", "avi", "flv", "wmv", "asf", "mpg", "mpeg", "vob", "ogv"}
+
+
+def category(fmt):
+    if fmt in AUDIO:
+        return "audio"
+    if fmt in IMAGE:
+        return "image"
+    if fmt in VIDEO:
+        return "video"
+    return None
+
+
+def find_ffmpeg():
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        sys.exit("transmute: ffmpeg is not installed (it is required to convert).\n"
+                 "  Fedora:        sudo dnf install ffmpeg\n"
+                 "  Debian/Ubuntu: sudo apt install ffmpeg\n"
+                 "  Arch:          sudo pacman -S ffmpeg\n"
+                 "  openSUSE:      sudo zypper install ffmpeg\n"
+                 "  Alpine:        sudo apk add ffmpeg\n"
+                 "  Void:          sudo xbps-install -S ffmpeg\n"
+                 "  Gentoo:        sudo emerge media-video/ffmpeg\n"
+                 "  Nix:           nix-env -iA nixpkgs.ffmpeg\n"
+                 "  macOS:         brew install ffmpeg\n"
+                 "  Windows:       winget install Gyan.FFmpeg\n"
+                 "Then run this command again (converting itself needs no internet).")
+    return exe
+
+
+def list_encoders(ffmpeg):
+    """Names of encoders this ffmpeg build actually has (some distros ship a cut-down
+    ffmpeg without libx264/libmp3lame). Returns an empty set if it cannot be read, in
+    which case we simply let ffmpeg pick its defaults."""
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           universal_newlines=True)
+    except OSError:
+        return set()
+    names = set()
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        # Encoder lines look like: " V....D libx264  H.264 ..."
+        if len(parts) >= 2 and parts[0] and parts[0][0] in "VAS":
+            names.add(parts[1])
+    return names
+
+
+def _first(available, choices):
+    for name in choices:
+        if name in available:
+            return name
+    return None
+
+
+def pick_codecs(target_fmt, cat, encoders):
+    """Extra ffmpeg args with codecs that exist in this build, so conversions also
+    work on minimal 'ffmpeg-free' packages. Empty when nothing is known/needed."""
+    if not encoders:
+        return []
+    args = []
+    if cat == "audio":
+        codec = None
+        if target_fmt == "mp3":
+            codec = _first(encoders, ("libmp3lame", "libshine", "mp3_mf"))
+        elif target_fmt in ("m4a", "aac"):
+            codec = _first(encoders, ("aac",))
+        elif target_fmt in ("ogg", "oga"):
+            codec = _first(encoders, ("libvorbis", "vorbis"))
+        elif target_fmt == "opus":
+            codec = _first(encoders, ("libopus",))
+        elif target_fmt == "wma":
+            codec = _first(encoders, ("wmav2", "wmav1"))
+        if codec:
+            args += ["-c:a", codec]
+    elif cat == "video" and target_fmt != "gif":
+        if target_fmt == "webm":
+            v = _first(encoders, ("libvpx-vp9", "libvpx", "libsvtav1", "libaom-av1"))
+            a = _first(encoders, ("libopus", "libvorbis"))
+        elif target_fmt in H264_AAC_CONTAINERS:
+            v = _first(encoders, ("libx264", "libopenh264", "libxvid", "mpeg4"))
+            a = _first(encoders, ("aac",))
+        else:  # generic video containers
+            v = _first(encoders, ("libx264", "libxvid", "mpeg4"))
+            a = _first(encoders, ("aac", "libmp3lame", "libvorbis"))
+        if v:
+            args += ["-c:v", v]
+        if a:
+            args += ["-c:a", a]
+    return args
+
+
+def prompt_yes_no(question):
+    """Ask a yes/no question; default no on empty, EOF or Ctrl-C."""
+    try:
+        answer = input("transmute: " + question + " [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer in ("y", "yes")
+
+
+def iter_inputs(path, recursive):
+    if os.path.isfile(path):
+        yield path
+        return
+    if not os.path.isdir(path):
+        sys.exit(f"transmute: no such file or folder: {path}")
+    if recursive:
+        for root, _dirs, files in os.walk(path):
+            for name in sorted(files):
+                yield os.path.join(root, name)
+    else:
+        for name in sorted(os.listdir(path)):
+            full = os.path.join(path, name)
+            if os.path.isfile(full):
+                yield full
+
+
+def output_for(src, fmt):
+    return os.path.splitext(src)[0] + "." + fmt
+
+
+def build_cmd(ffmpeg, src, out, target_fmt, cat, bitrate, codec_args):
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "warning", "-stats", "-i", src]
+    if cat == "audio":
+        cmd += ["-vn", "-map", "0:a:0?"]
+        if bitrate:
+            cmd += ["-b:a", bitrate]
+    elif cat == "image":
+        cmd += ["-frames:v", "1", "-update", "1", "-map", "0:v:0?"]
+    else:  # video
+        cmd += ["-map", "0:v:0?"]
+        if target_fmt == "gif":
+            cmd.append("-an")
+        else:
+            cmd += ["-map", "0:a:0?"]
+    cmd += codec_args
+    cmd.append(out)
+    return cmd
+
+
+def convert_one(ffmpeg, src, out, target_fmt, cat, bitrate, codec_args, dry_run):
+    """Convert src -> out. Writes to a temp file and renames, so a failure never
+    leaves a half-written file and an existing output is only replaced on success."""
+    cat_name = category(target_fmt)
+    print(f"transmute: {src} -> {out}  [{cat_name}]", flush=True)
+    tmp = f"{out}.part.{target_fmt}"
+    cmd = build_cmd(ffmpeg, src, tmp, target_fmt, cat, bitrate, codec_args)
+    if dry_run:
+        print("  " + " ".join(cmd))
+        return True
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        result = subprocess.run(cmd)
+    except KeyboardInterrupt:
+        print("\ntransmute: interrupted.")
+        _quiet_remove(tmp)
+        return False
+    except OSError as ex:
+        print(f"transmute: FAILED ({src}) - {ex}", file=sys.stderr)
+        _quiet_remove(tmp)
+        return False
+    if result.returncode != 0:
+        print(f"transmute: FAILED ({src}) - ffmpeg exited with {result.returncode}", file=sys.stderr)
+        _quiet_remove(tmp)
+        return False
+    try:
+        os.replace(tmp, out)
+    except OSError as ex:
+        print(f"transmute: could not write '{out}': {ex}", file=sys.stderr)
+        _quiet_remove(tmp)
+        return False
+    return True
+
+
+def _quiet_remove(path):
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def maybe_delete_originals(originals, force_delete, force_keep, dry_run):
+    """Ask to remove the original files, or keep both, after conversion."""
+    if not originals:
+        return
+    if dry_run:
+        action = "delete" if (force_delete and not force_keep) else "keep"
+        print(f"transmute: would {action} {len(originals)} original file(s) (dry run).")
+        return
+    if force_keep:
+        print(f"transmute: kept {len(originals)} original file(s) (both kept).")
+        return
+    delete = force_delete
+    if not delete and sys.stdin.isatty():
+        if len(originals) == 1:
+            delete = prompt_yes_no(f"Remove the original file '{originals[0]}'?")
+        else:
+            delete = prompt_yes_no(f"Remove the {len(originals)} original files?")
+    if not delete:
+        print(f"transmute: kept {len(originals)} original file(s) (both kept).")
+        return
+    removed = 0
+    for path in originals:
+        try:
+            os.remove(path)
+            removed += 1
+        except OSError as ex:
+            print(f"transmute: could not remove '{path}': {ex}", file=sys.stderr)
+    print(f"transmute: removed {removed} original file(s).")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        prog="transmute",
+        description="Convert media files locally with ffmpeg (no internet needed).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__.split("Usage:", 1)[1] if "Usage:" in __doc__ else None)
+    parser.add_argument("input", nargs="?", help="file or folder to convert")
+    parser.add_argument("format", nargs="?", help="target format, e.g. mp3, mp4, wav, gif")
+    parser.add_argument("-o", "--output", help="output file (single input only)")
+    parser.add_argument("-b", "--bitrate", help="audio bitrate, e.g. 192k")
+    parser.add_argument("-y", "--overwrite", action="store_true", help="overwrite existing files")
+    parser.add_argument("-n", "--no-overwrite", action="store_true", help="never overwrite; skip")
+    parser.add_argument("-r", "--recursive", action="store_true", help="recurse into sub-folders")
+    parser.add_argument("-d", "--delete-original", action="store_true",
+                        help="delete the original file(s) after a successful conversion")
+    parser.add_argument("-k", "--keep-original", action="store_true",
+                        help="always keep both files (never ask to delete the original)")
+    parser.add_argument("--dry-run", action="store_true", help="print ffmpeg commands, do nothing")
+    parser.add_argument("--list", action="store_true", help="list known target formats")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    args = parser.parse_args(argv)
+
+    if args.list:
+        print("Audio:", " ".join(sorted(AUDIO)))
+        print("Video:", " ".join(sorted(VIDEO)))
+        print("Image:", " ".join(sorted(IMAGE)))
+        return 0
+
+    if not args.input or not args.format:
+        parser.print_help()
+        return 2
+
+    fmt = args.format.lower().lstrip(".")
+    if category(fmt) is None:
+        sys.exit(f"transmute: unknown target format '{args.format}'. "
+                 f"Run 'transmute --list' to see supported formats.")
+
+    ffmpeg = find_ffmpeg()
+    src = args.input
+    inputs = list(iter_inputs(src, args.recursive))
+    if not inputs:
+        sys.exit(f"transmute: nothing to convert in {src}")
+
+    single = os.path.isfile(src)
+    if args.output and not single:
+        sys.exit("transmute: -o/--output only works with a single input file.")
+
+    encoders = list_encoders(ffmpeg)
+    ok = failed = skipped = 0
+    converted = []       # original files that were successfully converted
+    planned = set()      # batch: output paths already produced, to catch collisions
+    for path in inputs:
+        if os.path.isdir(path):
+            continue
+        ext = os.path.splitext(path)[1].lstrip(".").lower()
+        if single:
+            out = args.output or output_for(path, fmt)
+        else:
+            if ext == fmt or ext not in MEDIA_EXTS:
+                continue
+            out = output_for(path, fmt)
+
+        if os.path.abspath(out) == os.path.abspath(path):
+            print(f"transmute: skip (same file): {path}")
+            skipped += 1
+            continue
+
+        target_fmt = os.path.splitext(out)[1].lstrip(".").lower() or fmt
+        cat = category(target_fmt)
+        if cat is None:
+            print(f"transmute: skip (unsupported output extension for '{out}')", file=sys.stderr)
+            skipped += 1
+            continue
+
+        if not single:
+            key = os.path.abspath(out)
+            if key in planned:
+                print(f"transmute: skip (another input already writes '{out}')")
+                skipped += 1
+                continue
+            planned.add(key)
+
+        if os.path.exists(out):
+            if args.no_overwrite:
+                print(f"transmute: skip (exists): {out}")
+                skipped += 1
+                continue
+            if not args.overwrite:
+                if not (single and prompt_yes_no(f"'{out}' exists. Overwrite?")):
+                    print(f"transmute: skip (exists): {out}")
+                    skipped += 1
+                    continue
+
+        codec_args = pick_codecs(target_fmt, cat, encoders)
+        if convert_one(ffmpeg, path, out, target_fmt, cat, args.bitrate,
+                       codec_args, args.dry_run):
+            ok += 1
+            converted.append(path)
+        else:
+            failed += 1
+
+    maybe_delete_originals(converted, args.delete_original, args.keep_original, args.dry_run)
+    print(f"transmute: done. {ok} converted, {skipped} skipped, {failed} failed.")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
