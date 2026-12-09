@@ -16,7 +16,7 @@ Everything runs **100% locally** through [ffmpeg](https://ffmpeg.org/): no uploa
 ## Table of contents
 
 - [Features](#features)
-- [Quick install (one copy-paste)](#quick-install-one-copy-paste)
+- [Quick install](#quick-install)
 - [Usage](#usage)
 - [Supported formats](#supported-formats)
 - [How it works](#how-it-works)
@@ -39,69 +39,41 @@ Everything runs **100% locally** through [ffmpeg](https://ffmpeg.org/): no uploa
 
 ---
 
-## Quick install (one copy-paste)
+## Quick install
 
-Each block below installs **ffmpeg (if missing) and Transmute together**. Copy the whole block, paste it into your terminal, done.
+You need **Python 3.6+** and **git**. The installer checks for ffmpeg and, if it's missing, **offers to install it for you** (it detects your package manager and asks first, so nothing happens without your OK).
 
-**Requirements:** Python 3.6+ and `git`. Everything else is handled for you.
-
-### Linux
-
-Auto-detects your package manager (apt, dnf, pacman, zypper, apk, xbps):
+### Linux / macOS / Termux
 
 ```sh
-{ command -v ffmpeg >/dev/null 2>&1 || {
-    if   command -v apt      >/dev/null 2>&1; then sudo apt update && sudo apt install -y ffmpeg
-    elif command -v dnf      >/dev/null 2>&1; then sudo dnf install -y ffmpeg
-    elif command -v pacman   >/dev/null 2>&1; then sudo pacman -S --noconfirm ffmpeg
-    elif command -v zypper   >/dev/null 2>&1; then sudo zypper install -y ffmpeg
-    elif command -v apk      >/dev/null 2>&1; then sudo apk add ffmpeg
-    elif command -v xbps-install >/dev/null 2>&1; then sudo xbps-install -Sy ffmpeg
-    else echo "Install ffmpeg manually, then re-run."; false; fi
-  }
-} && git clone https://github.com/observer24434/Transmute.git \
-  && cd Transmute && sh install.sh
+git clone https://github.com/observer24434/Transmute.git && cd Transmute && sh install.sh
 ```
 
-### macOS
-
-```sh
-brew install ffmpeg git \
-  && git clone https://github.com/observer24434/Transmute.git \
-  && cd Transmute && sh install.sh
-```
+> **Termux:** run `pkg install git python` first.
 
 ### Windows (PowerShell)
 
 ```powershell
-winget install Gyan.FFmpeg; winget install Git.Git; `
-git clone https://github.com/observer24434/Transmute.git; `
-cd Transmute; `
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+git clone https://github.com/observer24434/Transmute.git; cd Transmute; .\install.cmd
 ```
 
 Open a **new** terminal afterwards so the updated `PATH` is picked up.
 
-### Termux (Android)
-
-```sh
-pkg install -y ffmpeg python git \
-  && git clone https://github.com/observer24434/Transmute.git \
-  && cd Transmute && sh install.sh
-```
-
 ### What the installer does
 
-- **Linux / macOS / Termux:** copies `transmute` into `~/.local/bin` (or `$XDG_BIN_HOME`) and makes it executable.
-  If `~/.local/bin` is not on your `PATH`, add it once:
-  ```sh
-  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
-  ```
-- **Windows:** installs into `%LOCALAPPDATA%\Programs\Transmute` and adds it to your user `PATH`.
+- Checks that Python 3.6+ is available.
+- Installs the `transmute` command:
+  - **Linux / macOS / Termux:** into `~/.local/bin` (or `$XDG_BIN_HOME`). If that folder isn't on your `PATH`, add it once:
+    ```sh
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
+    ```
+  - **Windows:** into `%LOCALAPPDATA%\Programs\Transmute`, and adds it to your user `PATH`.
+- Looks for ffmpeg and offers to install it (`apt`, `dnf`, `pacman`, `zypper`, `apk`, `xbps`, `emerge`, `nix`, `brew`, `winget` and more).
+- Runs a quick self-test.
 
 ### Manual install
 
-If you prefer to do it by hand: install ffmpeg with your package manager (or from <https://ffmpeg.org/download.html>), then copy the `transmute` file anywhere on your `PATH` and run `chmod +x transmute`.
+Install ffmpeg yourself (see below), then copy the `transmute` file anywhere on your `PATH` and run `chmod +x transmute`.
 
 <details>
 <summary>ffmpeg install commands for other package managers</summary>
@@ -209,7 +181,7 @@ Transmute is a thin, careful wrapper around `ffmpeg`:
 
 | Problem | Fix |
 | --- | --- |
-| `ffmpeg: command not found` | Re-run the [quick install](#quick-install-one-copy-paste) block for your system, or install ffmpeg manually. |
+| `ffmpeg: command not found` | Re-run `sh install.sh` (it offers to install ffmpeg), or install it manually. |
 | `command not found: transmute` | `~/.local/bin` is not on your `PATH`. See [What the installer does](#what-the-installer-does). On Windows, open a new terminal. |
 | `Unknown encoder 'libx264'`, or MP4/MP3 fails on Fedora | The default `ffmpeg-free` lacks some codecs. Enable [RPM Fusion](https://rpmfusion.org/) and install the full build. Transmute falls back to other encoders when it can. |
 | A conversion failed | Your original file is untouched and no partial file is left behind. |
