@@ -102,6 +102,12 @@ If `~/.local/bin` is not on your `PATH`, add it once:
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
 ```
 
+Then the installed command is **`transmute`**. Convert a file like this:
+
+```sh
+transmute video.mp4 mp3
+```
+
 ### Windows
 
 Windows gets a real `transmute` command too. In **PowerShell**, from the project
@@ -134,12 +140,35 @@ chmod +x transmute
 
 ## Usage
 
+After installing, the command is **`transmute`**, and the syntax is the same on
+every system:
+
 ```sh
 transmute INPUT FORMAT [options]
 ```
 
 `INPUT` is a file **or a folder**. `FORMAT` is the target extension (`mp3`, `mp4`,
 `wav`, `flac`, `ogg`, `mkv`, `gif`, `png`, …).
+
+### How to run it
+
+**Linux**
+
+```sh
+transmute video.mp4 mp3
+```
+
+**macOS**
+
+```sh
+transmute video.mp4 mp3
+```
+
+**Windows** (after running `install.ps1`)
+
+```powershell
+transmute video.mp4 mp3
+```
 
 ### Examples
 
@@ -239,4 +268,3 @@ rm -f ~/.local/bin/transmute
 ## License
 
 [MIT](LICENSE) © 2026 observer24434
-
